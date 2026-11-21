@@ -3214,12 +3214,12 @@
                                                         class="fa-solid fa-edit mr-1"></i> ราคาอ้างอิง:</label>
                                                 <input type="number" :placeholder="currentAssetPrice"
                                                     v-model.number="calcForm.manualPrice"
-                                                    :disabled="!isAdmin && priceEditStatus !== 'approved'"
-                                                    :title="(!isAdmin && priceEditStatus !== 'approved') ? 'ไม่อนุญาตให้แก้ไขราคาอ้างอิง' : ''"
-                                                    :class="(!isAdmin && priceEditStatus !== 'approved') ? 'bg-dark-surface text-gray-500 border-gray-800 cursor-not-allowed' : 'bg-dark-base text-gold-400 border-gray-600 focus:border-gold-500'"
+                                                    :disabled="isEmployee && priceEditStatus !== 'approved'"
+                                                    :title="(isEmployee && priceEditStatus !== 'approved') ? 'ไม่อนุญาตให้แก้ไขราคาอ้างอิง' : ''"
+                                                    :class="(isEmployee && priceEditStatus !== 'approved') ? 'bg-dark-surface text-gray-500 border-gray-800 cursor-not-allowed' : 'bg-dark-base text-gold-400 border-gray-600 focus:border-gold-500'"
                                                     class="w-28 px-3 py-1.5 border rounded-lg outline-none text-sm transition-colors text-right font-bold">
 
-                                                <button v-if="!isAdmin && priceEditStatus !== 'approved'"
+                                                <button v-if="isEmployee && priceEditStatus !== 'approved'"
                                                     @click="requestPriceEdit" :disabled="priceEditStatus === 'pending'"
                                                     class="ml-1 px-2 py-1.5 text-xs rounded-lg transition-colors border"
                                                     :class="priceEditStatus === 'pending' ? 'bg-gray-800 text-gray-400 border-gray-700 cursor-not-allowed' : 'bg-dark-surface text-blue-400 border-blue-900/50 hover:bg-blue-900/30'">
@@ -3228,7 +3228,7 @@
                                                     <i v-else class="fa-solid fa-lock mr-1"></i>
                                                     {{ priceEditStatus === 'pending' ? 'รออนุมัติ...' : 'ขอแก้ไข' }}
                                                 </button>
-                                                <div v-if="!isAdmin && priceEditStatus === 'approved'"
+                                                <div v-if="isEmployee && priceEditStatus === 'approved'"
                                                     class="ml-1 text-green-500 text-xs px-2" title="อนุมัติแล้ว">
                                                     <i class="fa-solid fa-unlock"></i>
                                                 </div>
