@@ -67,12 +67,47 @@ createApp({
         const jkPriceFlashBuy = ref(false);
         const jkPriceFlashSell = ref(false);
         let jkPriceInterval = null;
+        let jkScheduleCheckInterval = null;
+
+        const clearJkRealtimePrices = () => {
+            jkRealtimeGoldBuy.value = 0;
+            jkRealtimeGoldSell.value = 0;
+            jkRealtimeGoldTime.value = '';
+            jkPriceFlashBuy.value = false;
+            jkPriceFlashSell.value = false;
+        };
+
+        const stopJkRealtimeTimers = () => {
+            if (jkPriceInterval) {
+                clearInterval(jkPriceInterval);
+                jkPriceInterval = null;
+            }
+            if (jkScheduleCheckInterval) {
+                clearInterval(jkScheduleCheckInterval);
+                jkScheduleCheckInterval = null;
+            }
+        };
 
         const fetchJkRealtimePrices = async () => {
             if (!isMerchant.value || currentTab.value !== 'realtime_price') return;
+            currentLockClockTick.value = Date.now();
+            if (!lockScheduleLoaded.value || Date.now() - lastLockScheduleLoadedAt > 30000) {
+                await loadMerchantLockSchedule();
+                currentLockClockTick.value = Date.now();
+            }
+            if (!isMerchantLockOpen.value) {
+                clearJkRealtimePrices();
+                return;
+            }
             try {
                 const res = await fetch('https://gold-realtime.kritgold.workers.dev/');
                 const responseJson = await res.json();
+
+                // Re-check in case lock closed while request was in flight
+                if (!isMerchantLockOpen.value) {
+                    clearJkRealtimePrices();
+                    return;
+                }
 
                 // The API returns { success: true, data: { bar_buy: 123, bar_sell: 123, updated_at: 123456.78 } }
                 if (responseJson && responseJson.data) {
@@ -178,6 +213,200 @@ createApp({
 
         const merchantLocks = ref([]);
         const allLocks = ref([]);
+        const pendingLocks = ref([]);
+        let lastPendingLocksLoadedAt = 0;
+
+        // Merchant Lock Operating Hours Schedule
+        const LOCK_SCHEDULE_DAYS = [
+            { value: 0, short: 'อา.', full: 'อาทิตย์' },
+            { value: 1, short: 'จ.', full: 'จันทร์' },
+            { value: 2, short: 'อ.', full: 'อังคาร' },
+            { value: 3, short: 'พ.', full: 'พุธ' },
+            { value: 4, short: 'พฤ.', full: 'พฤหัสบดี' },
+            { value: 5, short: 'ศ.', full: 'ศุกร์' },
+            { value: 6, short: 'ส.', full: 'เสาร์' }
+        ];
+
+        const merchantLockSchedule = ref({
+            enabled: true, // true = ให้ล็อคราคา (ตามช่วงเวลาที่กำหนด), false = ไม่ให้ล็อคราคา
+            startTime: '09:00',
+            endTime: '17:00',
+            days: [0, 1, 2, 3, 4, 5, 6]
+        });
+        const currentLockClockTick = ref(Date.now());
+        const lockScheduleLoaded = ref(false);
+        let lastLockScheduleLoadedAt = 0;
+
+        const parseLockTimeToMinutes = (timeStr, fallbackMinutes) => {
+            if (!timeStr || typeof timeStr !== 'string') return fallbackMinutes;
+            const parts = timeStr.split(':');
+            if (parts.length < 2) return fallbackMinutes;
+            const h = Number(parts[0]);
+            const m = Number(parts[1]);
+            if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return fallbackMinutes;
+            return h * 60 + m;
+        };
+
+        const evaluateMerchantLockSchedule = (schedule, nowMs = Date.now()) => {
+            if (!schedule) return true;
+            if (!schedule.enabled) return false;
+            const days = Array.isArray(schedule.days) ? schedule.days.map(Number) : [0, 1, 2, 3, 4, 5, 6];
+            if (days.length === 0) return false;
+
+            // Convert to Thailand time (UTC+7)
+            const thDate = new Date(nowMs + 7 * 60 * 60 * 1000);
+            const currentDay = thDate.getUTCDay();
+            const currentMinutes = thDate.getUTCHours() * 60 + thDate.getUTCMinutes();
+
+            const startMin = parseLockTimeToMinutes(schedule.startTime, 9 * 60);
+            const endMin = parseLockTimeToMinutes(schedule.endTime, 17 * 60);
+
+            if (startMin === endMin) {
+                return days.includes(currentDay);
+            }
+            if (startMin < endMin) {
+                return days.includes(currentDay) && currentMinutes >= startMin && currentMinutes < endMin;
+            }
+            // Overnight range (e.g., 09:00 - 02:00 next day)
+            if (currentMinutes >= startMin) {
+                return days.includes(currentDay);
+            }
+            if (currentMinutes < endMin) {
+                const prevDay = (currentDay + 6) % 7;
+                return days.includes(prevDay);
+            }
+            return false;
+        };
+
+        const formatLockScheduleDaysText = (days) => {
+            if (!Array.isArray(days) || days.length === 0) return 'ปิดทุกวัน';
+            const sorted = [...new Set(days.map(Number))].sort((a, b) => a - b);
+            if (sorted.length === 7) return 'ทุกวัน';
+            if (sorted.length === 5 && sorted.join(',') === '1,2,3,4,5') return 'จันทร์ - ศุกร์';
+            if (sorted.length === 6 && sorted.join(',') === '1,2,3,4,5,6') return 'จันทร์ - เสาร์';
+            return sorted.map(d => LOCK_SCHEDULE_DAYS.find(x => x.value === d)?.short || '').filter(Boolean).join(', ');
+        };
+
+        const isMerchantLockOpen = computed(() => {
+            return evaluateMerchantLockSchedule(merchantLockSchedule.value, currentLockClockTick.value);
+        });
+
+        const isLockScheduleOvernight = computed(() => {
+            const s = parseLockTimeToMinutes(merchantLockSchedule.value.startTime, 540);
+            const e = parseLockTimeToMinutes(merchantLockSchedule.value.endTime, 1020);
+            return s > e;
+        });
+
+        const merchantLockScheduleSummary = computed(() => {
+            const s = merchantLockSchedule.value;
+            if (!s.enabled) return 'ปิดไม่ให้ล็อคราคา';
+            if (!Array.isArray(s.days) || s.days.length === 0) return 'ปิดรับล็อคราคาทุกวัน';
+            const daysText = formatLockScheduleDaysText(s.days);
+            const startMin = parseLockTimeToMinutes(s.startTime, 540);
+            const endMin = parseLockTimeToMinutes(s.endTime, 1020);
+            if (startMin === endMin) {
+                return `เปิดตลอด 24 ชม. (${daysText})`;
+            }
+            const overnightNote = isLockScheduleOvernight.value ? ' (ข้ามวัน)' : '';
+            return `${s.startTime || '09:00'} - ${s.endTime || '17:00'} น.${overnightNote} (${daysText})`;
+        });
+
+        const getLockClosedAlertInfo = (actionLabel = 'ล็อคราคา') => {
+            if (!merchantLockSchedule.value.enabled) {
+                return {
+                    title: 'ปิดรับการล็อคราคา',
+                    message: `ขณะนี้ทางร้านปิดไม่ให้${actionLabel}ชั่วคราว กรุณาติดต่อเจ้าหน้าที่`
+                };
+            }
+            return {
+                title: 'นอกเวลาทำการล็อคราคา',
+                message: `ขณะนี้อยู่นอกเวลาที่เปิดให้${actionLabel}\nช่วงเวลาที่เปิดให้บริการ: ${merchantLockScheduleSummary.value}`
+            };
+        };
+
+        const applyMerchantLockScheduleSetting = (settingRow) => {
+            if (!settingRow) return;
+            try {
+                const parsed = settingRow.value_text ? JSON.parse(settingRow.value_text) : {};
+                merchantLockSchedule.value = {
+                    enabled: parsed.enabled !== undefined ? Boolean(parsed.enabled) : Number(settingRow.value) === 1,
+                    startTime: parsed.startTime || '09:00',
+                    endTime: parsed.endTime || '17:00',
+                    days: Array.isArray(parsed.days) ? parsed.days.map(Number) : [0, 1, 2, 3, 4, 5, 6]
+                };
+            } catch (e) {
+                console.error('Error parsing merchant_lock_schedule:', e);
+            } finally {
+                lockScheduleLoaded.value = true;
+            }
+        };
+
+        const loadMerchantLockSchedule = async () => {
+            lastLockScheduleLoadedAt = Date.now();
+            try {
+                const { data, error } = await supabase
+                    .from('global_settings')
+                    .select('key, value, value_text')
+                    .eq('key', 'merchant_lock_schedule')
+                    .maybeSingle();
+                if (!error && data) {
+                    applyMerchantLockScheduleSetting(data);
+                }
+            } catch (err) {
+                console.error('Error loading merchant_lock_schedule:', err);
+            } finally {
+                lockScheduleLoaded.value = true;
+            }
+        };
+
+        const toggleLockScheduleDay = (dayVal) => {
+            const current = Array.isArray(merchantLockSchedule.value.days) ? [...merchantLockSchedule.value.days] : [];
+            const idx = current.indexOf(dayVal);
+            if (idx >= 0) {
+                current.splice(idx, 1);
+            } else {
+                current.push(dayVal);
+                current.sort((a, b) => a - b);
+            }
+            merchantLockSchedule.value = { ...merchantLockSchedule.value, days: current };
+        };
+
+        const setLockScheduleDayPreset = (preset) => {
+            let days = [0, 1, 2, 3, 4, 5, 6];
+            if (preset === 'weekdays') days = [1, 2, 3, 4, 5];
+            else if (preset === 'mon_sat') days = [1, 2, 3, 4, 5, 6];
+            merchantLockSchedule.value = { ...merchantLockSchedule.value, days };
+        };
+
+        const saveMerchantLockSchedule = async () => {
+            if (!isAdmin.value) return;
+            if (!merchantLockSchedule.value.startTime || !merchantLockSchedule.value.endTime) {
+                await showAppModal('error', 'ข้อมูลไม่ครบถ้วน', 'กรุณาระบุเวลาเปิดและเวลาปิดให้ครบถ้วน');
+                return;
+            }
+            saving.value = true;
+            try {
+                const payload = {
+                    enabled: Boolean(merchantLockSchedule.value.enabled),
+                    startTime: merchantLockSchedule.value.startTime,
+                    endTime: merchantLockSchedule.value.endTime,
+                    days: Array.isArray(merchantLockSchedule.value.days) ? merchantLockSchedule.value.days.map(Number) : []
+                };
+                const { error } = await supabase.from('global_settings').upsert({
+                    key: 'merchant_lock_schedule',
+                    value: payload.enabled ? 1 : 0,
+                    value_text: JSON.stringify(payload)
+                }, { onConflict: 'key' });
+                if (error) throw error;
+                currentLockClockTick.value = Date.now();
+                await showAppModal('alert', 'สำเร็จ', 'บันทึกการตั้งค่าเวลาเปิด-ปิดล็อคราคาเรียบร้อยแล้ว');
+            } catch (err) {
+                console.error('Error saving merchant lock schedule:', err);
+                await showAppModal('error', 'ข้อผิดพลาด', 'ไม่สามารถบันทึกได้: ' + (err.message || ''));
+            } finally {
+                saving.value = false;
+            }
+        };
 
         const selectedMerchantLocks = ref([]);
         const selectedAdminLocks = ref([]);
@@ -476,7 +705,13 @@ createApp({
             }
         });
 
-        const openLockModal = (type) => {
+        const openLockModal = async (type) => {
+            currentLockClockTick.value = Date.now();
+            if (!isMerchantLockOpen.value) {
+                const info = getLockClosedAlertInfo('ล็อคราคา');
+                await showAppModal('alert', info.title, info.message);
+                return;
+            }
             lockModalData.value = {
                 type: type,
                 price: type === 'buy' ? jkRealtimeGoldBuy.value : jkRealtimeGoldSell.value,
@@ -528,6 +763,15 @@ createApp({
         const confirmLockPrice = async () => {
             if (lockModalData.value.weight_baht <= 0) return;
 
+            await loadMerchantLockSchedule();
+            currentLockClockTick.value = Date.now();
+            if (!isMerchantLockOpen.value) {
+                showLockModal.value = false;
+                const info = getLockClosedAlertInfo('ล็อคราคา');
+                await showAppModal('alert', info.title, info.message);
+                return;
+            }
+
             const merchantName = user.value.user_metadata?.full_name || merchantEmailMappings.value[user.value.email] || user.value.email;
             const { data: insertedData, error } = await supabase.from('gold_locks').insert([{
                 merchant_email: user.value.email,
@@ -563,12 +807,32 @@ createApp({
             }
         };
 
+        const loadPendingLocks = async (force = false) => {
+            if (!isLoggedIn.value || (!isAdmin.value && !isEmployee.value)) return;
+            if (!force && Date.now() - lastPendingLocksLoadedAt < 30000) return;
+            lastPendingLocksLoadedAt = Date.now();
+            try {
+                const { data, error } = await supabase
+                    .from('gold_locks')
+                    .select('id, merchant_email, merchant_name, type, locked_price, weight_baht, status')
+                    .eq('status', 'pending')
+                    .order('created_at', { ascending: false });
+                if (!error && data) {
+                    pendingLocks.value = data;
+                }
+            } catch (err) {
+                console.error('Error loading pending locks:', err);
+            }
+        };
+
         const loadLocks = async () => {
             if (!isLoggedIn.value) return;
             if (isAdmin.value || isEmployee.value) {
                 const { data } = await supabase.from('gold_locks').select('*').order('created_at', { ascending: false });
                 if (data) {
                     allLocks.value = data;
+                    pendingLocks.value = data.filter(l => l.status === 'pending');
+                    lastPendingLocksLoadedAt = Date.now();
                     // Do not auto-select all; retain only existing pending selections
                     selectedAdminLocks.value = selectedAdminLocks.value.filter(id => data.some(l => l.id === id && l.status === 'pending'));
                 }
@@ -650,7 +914,13 @@ createApp({
         const allTargets = ref([]);
         const targetForm = ref({ targetPrice: '', weight: '' });
 
-        const openTargetModal = () => {
+        const openTargetModal = async () => {
+            currentLockClockTick.value = Date.now();
+            if (!isMerchantLockOpen.value) {
+                const info = getLockClosedAlertInfo('ตั้งเป้าราคา');
+                await showAppModal('alert', info.title, info.message);
+                return;
+            }
             let defaultPrice = 40000;
             if (jkRealtimeGoldBuy && jkRealtimeGoldBuy.value) {
                 const buyStr = String(jkRealtimeGoldBuy.value).replace(/,/g, '');
@@ -680,6 +950,14 @@ createApp({
         };
 
         const saveTarget = async () => {
+            await loadMerchantLockSchedule();
+            currentLockClockTick.value = Date.now();
+            if (!isMerchantLockOpen.value) {
+                showTargetModal.value = false;
+                const info = getLockClosedAlertInfo('ตั้งเป้าราคา');
+                await showAppModal('alert', info.title, info.message);
+                return;
+            }
             if (!targetForm.value.targetPrice || !targetForm.value.weight) {
                 await showAppModal('error', 'ข้อมูลไม่ครบ', 'กรุณากรอกราคาเป้าหมายและน้ำหนักให้ครบถ้วน');
                 return;
@@ -726,22 +1004,49 @@ createApp({
             }
         };
 
-        watch(currentTab, (newTab) => {
-            if (jkPriceInterval) {
-                clearInterval(jkPriceInterval);
-                jkPriceInterval = null;
-            }
-            if (newTab === 'realtime_price' && isMerchant.value) {
-                selectedMerchantLocks.value = [];
+        const syncMerchantRealtimePolling = () => {
+            stopJkRealtimeTimers();
+            if (!isMerchant.value || currentTab.value !== 'realtime_price') return;
+            if (!lockScheduleLoaded.value) return;
+
+            if (isMerchantLockOpen.value) {
                 fetchJkRealtimePrices();
                 jkPriceInterval = setInterval(fetchJkRealtimePrices, 3000);
+            } else {
+                clearJkRealtimePrices();
+                // While closed, do NOT fetch realtime gold prices; only check schedule every 30s
+                jkScheduleCheckInterval = setInterval(async () => {
+                    await loadMerchantLockSchedule();
+                    currentLockClockTick.value = Date.now();
+                }, 30000);
+            }
+        };
+
+        watch([isMerchantLockOpen, currentTab, isMerchant, lockScheduleLoaded], () => {
+            syncMerchantRealtimePolling();
+        });
+
+        watch(currentTab, async (newTab) => {
+            stopJkRealtimeTimers();
+            if (newTab === 'realtime_price' && isMerchant.value) {
+                selectedMerchantLocks.value = [];
                 loadLocks();
                 loadTargets();
+                await loadMerchantLockSchedule();
+                currentLockClockTick.value = Date.now();
+                syncMerchantRealtimePolling();
             }
             if (newTab === 'price_locks' && (isAdmin.value || isEmployee.value)) {
                 selectedAdminLocks.value = [];
                 loadLocks();
                 loadTargets();
+                loadMerchantLockSchedule();
+            }
+            if (newTab === 'settings' && (isAdmin.value || isEmployee.value)) {
+                loadMerchantLockSchedule();
+            }
+            if (newTab === 'calculator' && (isAdmin.value || isEmployee.value)) {
+                loadPendingLocks();
             }
         });
 
@@ -1844,6 +2149,106 @@ createApp({
             resetForm();
         };
 
+        const normalizeMerchantNameForLockMatch = (name) => {
+            if (!name) return '';
+            return String(name)
+                .trim()
+                .toLowerCase()
+                .replace(/^(?:(?:พ่อค้า|นางสาว|น\.ส\.|นาย|นาง|คุณ|ด\.ช\.|ด\.ญ\.)\s*)+/g, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+        };
+
+        const isCustomerNameMatchingLock = (inputName, lock) => {
+            const rawInput = String(inputName || '').trim().toLowerCase();
+            if (rawInput.length < 2) return false;
+
+            const normInput = normalizeMerchantNameForLockMatch(rawInput);
+            if (normInput.length < 2) return false;
+            const normInputNoSpace = normInput.replace(/\s+/g, '');
+            const inputParts = normInput.split(' ').filter(Boolean);
+
+            const mappedName = merchantEmailMappings.value && (
+                merchantEmailMappings.value[lock.merchant_email] ||
+                (lock.merchant_email && merchantEmailMappings.value[lock.merchant_email.toLowerCase()])
+            );
+            const candidates = [mappedName, lock.merchant_name, lock.merchant_email].filter(Boolean);
+
+            return candidates.some(cand => {
+                const rawCand = String(cand).trim().toLowerCase();
+                if (!rawCand) return false;
+                if (rawCand === rawInput) return true;
+
+                const normCand = normalizeMerchantNameForLockMatch(rawCand);
+                if (normCand.length < 2) return false;
+                if (normCand === normInput) return true;
+                if (normCand.replace(/\s+/g, '') === normInputNoSpace) return true;
+
+                const candParts = normCand.split(' ').filter(Boolean);
+                if (inputParts.length === 1 && normInput.length >= 3 && candParts[0] === normInput) {
+                    return true;
+                }
+                if (candParts.length === 1 && normCand.length >= 3 && inputParts[0] === normCand) {
+                    return true;
+                }
+                return false;
+            });
+        };
+
+        const customerPendingLocks = computed(() => {
+            if (!isLoggedIn.value || (!isAdmin.value && !isEmployee.value)) return [];
+            const name = calcForm.value.customerName;
+            if (!name || String(name).trim().length < 2) return [];
+            return pendingLocks.value.filter(l =>
+                l.status === 'pending' &&
+                !currentBillLocks.value.includes(l.id) &&
+                isCustomerNameMatchingLock(name, l)
+            );
+        });
+
+        const customerPendingLockSummary = computed(() => {
+            const locks = customerPendingLocks.value;
+            if (locks.length === 0) return null;
+
+            let totalWeight = 0;
+            let totalAmount = 0;
+            let buyCount = 0;
+            let sellCount = 0;
+
+            locks.forEach(l => {
+                const w = Number(l.weight_baht) || 0;
+                const p = Number(l.locked_price) || 0;
+                totalWeight += w;
+                totalAmount += w * p;
+                if (l.type === 'sell') sellCount++;
+                else buyCount++;
+            });
+
+            const avgPrice = totalWeight > 0 ? totalAmount / totalWeight : 0;
+            const firstLock = locks[0];
+            const merchantName = (merchantEmailMappings.value && (
+                merchantEmailMappings.value[firstLock.merchant_email] ||
+                (firstLock.merchant_email && merchantEmailMappings.value[firstLock.merchant_email.toLowerCase()])
+            )) || firstLock.merchant_name || firstLock.merchant_email || '';
+
+            return {
+                count: locks.length,
+                totalWeight: Number(totalWeight.toFixed(4)),
+                totalAmount,
+                avgPrice,
+                buyCount,
+                sellCount,
+                merchantName
+            };
+        });
+
+        const goToCustomerPendingLocks = () => {
+            if (customerPendingLockSummary.value && customerPendingLockSummary.value.merchantName) {
+                activeLockFilter.value = customerPendingLockSummary.value.merchantName;
+            }
+            currentTab.value = 'price_locks';
+        };
+
         const formatThaiDate = (dateStr) => {
             if (!dateStr || dateStr.length !== 10) return dateStr;
             const [y, m, d] = dateStr.split('-');
@@ -2888,6 +3293,7 @@ createApp({
             if (user.value) {
                 if (isAdmin.value && currentTab.value === 'history') loadTransactions();
                 if ((isAdmin.value || isEmployee.value) && currentTab.value === 'delivery') loadDeliveryData();
+                if (isAdmin.value || isEmployee.value) loadPendingLocks(true);
 
                 // setupRealtimeRequests removed
 
@@ -2908,6 +3314,7 @@ createApp({
             if (event === 'SIGNED_IN' && session?.user && session.user.id !== prevUserId) {
                 if (isAdmin.value && currentTab.value === 'history') loadTransactions();
                 if ((isAdmin.value || isEmployee.value) && currentTab.value === 'delivery') loadDeliveryData();
+                if (isAdmin.value || isEmployee.value) loadPendingLocks(true);
             }
         });
 
@@ -2927,6 +3334,7 @@ createApp({
                     user.value = data.user;
                     if (isAdmin.value && currentTab.value === 'history') loadTransactions();
                     if ((isAdmin.value || isEmployee.value) && currentTab.value === 'delivery') loadDeliveryData();
+                    if (isAdmin.value || isEmployee.value) loadPendingLocks(true);
 
                     // setupRealtimeRequests removed
 
@@ -3011,6 +3419,14 @@ createApp({
                         }
                     } else {
                         merchantEmailMappings.value = {};
+                    }
+
+                    const lockScheduleSetting = settingsData.find(s => s.key === 'merchant_lock_schedule');
+                    if (lockScheduleSetting) {
+                        applyMerchantLockScheduleSetting(lockScheduleSetting);
+                        lastLockScheduleLoadedAt = Date.now();
+                    } else {
+                        lockScheduleLoaded.value = true;
                     }
 
                     const silverSetting = settingsData.find(s => s.key === 'silver_deduction');
@@ -3108,7 +3524,17 @@ createApp({
                 { key: 'network_vvip_gold_percent_25_49', value: Number(networkVvipGoldPremiumPercent_25_49.value) || 0 },
                 { key: 'network_vvip_gold_amount_50_100', value: Number(networkVvipGoldPremiumAmount_50_100.value) || 0 },
                 { key: 'network_vvip_gold_percent_50_100', value: Number(networkVvipGoldPremiumPercent_50_100.value) || 0 },
-                { key: 'merchant_email_mappings', value: 0, value_text: JSON.stringify(merchantEmailMappings.value || {}) }
+                { key: 'merchant_email_mappings', value: 0, value_text: JSON.stringify(merchantEmailMappings.value || {}) },
+                {
+                    key: 'merchant_lock_schedule',
+                    value: merchantLockSchedule.value.enabled ? 1 : 0,
+                    value_text: JSON.stringify({
+                        enabled: Boolean(merchantLockSchedule.value.enabled),
+                        startTime: merchantLockSchedule.value.startTime || '09:00',
+                        endTime: merchantLockSchedule.value.endTime || '17:00',
+                        days: Array.isArray(merchantLockSchedule.value.days) ? merchantLockSchedule.value.days.map(Number) : [0, 1, 2, 3, 4, 5, 6]
+                    })
+                }
             ], { onConflict: 'key' });
 
             saving.value = false;
@@ -3649,7 +4075,7 @@ createApp({
                 // Group them exactly like groupedTransactions
                 const groups = {};
                 customerData.forEach(t => {
-                    const dateKey = t.created_at ? t.created_at.substring(0, 16) : 'unknown';
+                    const dateKey = t.created_at ? t.created_at.substring(0, 19) : 'unknown';
                     const key = `${dateKey}_${t.customer_name || 'noname'}_${t.phone || 'nophone'}`;
 
                     if (!groups[key]) {
@@ -4102,7 +4528,7 @@ createApp({
         const groupedTransactions = computed(() => {
             const groups = {};
             transactions.value.forEach(t => {
-                const dateKey = t.created_at ? t.created_at.substring(0, 16) : 'unknown';
+                const dateKey = t.created_at ? t.created_at.substring(0, 19) : 'unknown';
                 const key = `${dateKey}_${t.customer_name || 'noname'}_${t.phone || 'nophone'}`;
 
                 if (!groups[key]) {
@@ -4465,6 +4891,7 @@ createApp({
                 const signatureUrl = lastSignature.value ? await uploadToBucket(lastSignature.value, 'signature') : null;
 
                 let allocatedTransfer = 0;
+                const billTimestamp = new Date().toISOString();
                 const trData = billItems.value.map((item, idx) => {
                     let itemTransfer = 0;
                     if (billTotal.value > 0) {
@@ -4491,7 +4918,7 @@ createApp({
                         transfer_amount: itemTransfer,
                         signature: idx === 0 ? signatureUrl : null,
                         photo: idx === 0 ? productUrl : null,
-                        created_at: new Date().toISOString()
+                        created_at: billTimestamp
                     };
                 });
 
@@ -4547,8 +4974,10 @@ createApp({
                                 transaction_id: transactionId
                             })
                             .in('id', currentBillLocks.value);
+                        const completedIds = [...currentBillLocks.value];
                         currentBillLocks.value = [];
-                        loadLocks();
+                        pendingLocks.value = pendingLocks.value.filter(l => !completedIds.includes(l.id));
+                        loadPendingLocks(true);
                     } catch (err) {
                         console.error('Error updating lock status:', err);
                     }
@@ -4884,6 +5313,10 @@ createApp({
             if (pauseCustomerWatch) return;
             clearTimeout(fetchCustomerTimeout);
 
+            if (newVal && newVal.trim().length >= 2 && (isAdmin.value || isEmployee.value) && currentTab.value === 'calculator') {
+                loadPendingLocks();
+            }
+
             if (newVal && newVal.trim().length >= 2) {
                 const { data } = await supabase.from('customers').select('tier').eq('customer_name', newVal.trim());
                 if (data && data.length > 0) {
@@ -4941,6 +5374,8 @@ createApp({
         const checkAndExecuteTargets = async (currentBuyPrice) => {
             if (!isAdmin.value && !isEmployee.value) return;
             if (isCheckingTargets) return;
+            currentLockClockTick.value = Date.now();
+            if (!isMerchantLockOpen.value) return;
 
             const activeTargets = allTargets.value.filter(t => t.status === 'active');
             if (activeTargets.length === 0) return;
@@ -5492,6 +5927,9 @@ createApp({
 
                 fetchPrices();
                 setInterval(fetchPrices, 5000); // 5 sec interval
+                setInterval(() => {
+                    currentLockClockTick.value = Date.now();
+                }, 15000); // Update lock operating hours status every 15 sec
             });
         });
 
@@ -8014,6 +8452,19 @@ createApp({
             lockedBillPrice,
             currentBillLocks,
             cancelLockBill,
+            LOCK_SCHEDULE_DAYS,
+            merchantLockSchedule,
+            lockScheduleLoaded,
+            isMerchantLockOpen,
+            isLockScheduleOvernight,
+            merchantLockScheduleSummary,
+            toggleLockScheduleDay,
+            setLockScheduleDayPreset,
+            saveMerchantLockSchedule,
+            loadMerchantLockSchedule,
+            customerPendingLocks,
+            customerPendingLockSummary,
+            goToCustomerPendingLocks,
             showAuth,
             readCardLoading,
             readIdCard,

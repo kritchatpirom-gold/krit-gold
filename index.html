@@ -3058,6 +3058,43 @@
                                                 </div>
                                             </div>
                                         </div>
+
+                                        <!-- Merchant Pending Price Lock Alert Banner -->
+                                        <div v-if="isLoggedIn && (isAdmin || isEmployee) && !lockedBillPrice && customerPendingLocks.length > 0 && customerPendingLockSummary"
+                                            class="p-4 bg-gradient-to-r from-amber-500/20 via-orange-500/15 to-amber-500/10 border-2 border-amber-400/70 rounded-2xl shadow-[0_0_25px_rgba(245,158,11,0.2)] animate-fade-in">
+                                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                <div class="flex items-start gap-3">
+                                                    <div class="w-10 h-10 rounded-xl bg-amber-500/25 border border-amber-400/50 text-amber-300 flex items-center justify-center shrink-0 animate-pulse">
+                                                        <i class="fa-solid fa-lock text-lg"></i>
+                                                    </div>
+                                                    <div>
+                                                        <div class="flex flex-wrap items-center gap-2">
+                                                            <span class="text-sm font-bold text-amber-300">
+                                                                <i class="fa-solid fa-triangle-exclamation mr-1"></i>แจ้งเตือน: พ่อค้าท่านนี้มีการล็อคราคาไว้
+                                                            </span>
+                                                            <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-400 text-black">
+                                                                {{ customerPendingLockSummary.count }} รายการรอดำเนินการ
+                                                            </span>
+                                                        </div>
+                                                        <div class="text-xs text-gray-200 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                                            <span>
+                                                                น้ำหนักรวม: <strong class="text-gold-300">{{ customerPendingLockSummary.totalWeight }} บาททอง</strong>
+                                                            </span>
+                                                            <span class="text-gray-500">|</span>
+                                                            <span>
+                                                                ราคาเฉลี่ย: <strong class="text-white">{{ Number(customerPendingLockSummary.avgPrice).toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 }) }} บาท</strong>
+                                                            </span>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                                <button type="button" @click="goToCustomerPendingLocks"
+                                                    class="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 active:scale-95 text-black font-bold text-xs rounded-xl transition-all shadow-lg shadow-amber-500/20 flex items-center justify-center gap-1.5 shrink-0 cursor-pointer">
+                                                    <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                                                    <span>ดูรายการล็อคราคา</span>
+                                                </button>
+                                            </div>
+                                        </div>
+
                                         <div>
                                             <label class="block text-sm font-medium text-gray-400 mb-1">เบอร์โทรศัพท์
                                                 <span class="text-red-500">*</span></label>
@@ -3260,6 +3297,13 @@
                                                     </template>
                                                 </div>
                                                 <span class="text-xs text-yellow-500" v-else>(ปรับเอง)</span>
+                                                <button type="button"
+                                                    v-if="isLoggedIn && (isAdmin || isEmployee) && !lockedBillPrice && customerPendingLocks.length > 0"
+                                                    @click="goToCustomerPendingLocks"
+                                                    class="text-xs font-bold text-amber-300 bg-amber-500/20 hover:bg-amber-500/30 px-2 py-0.5 rounded border border-amber-400/40 flex items-center gap-1 animate-pulse cursor-pointer"
+                                                    title="คลิกเพื่อไปหน้ารายการล็อคราคาของพ่อค้าท่านนี้">
+                                                    <i class="fa-solid fa-triangle-exclamation text-[10px]"></i> มีราคาล็อคค้างอยู่ ({{ customerPendingLocks.length }})
+                                                </button>
                                             </div>
 
                                             <div v-if="isAdmin && calcForm.type === 'tong_lom'"
@@ -4326,52 +4370,99 @@
                             <h2
                                 class="text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-gold-300 to-gold-500 mb-2">
                                 ราคาทองคำเรียลไทม์</h2>
-                            <p class="text-gray-400 mb-8"><i class="fa-regular fa-clock mr-2"></i>อัปเดตล่าสุด: {{
-                                jkRealtimeGoldTime || '-' }}</p>
 
-                            <div class="grid grid-cols-1 md:grid-cols-2 gap-8 w-full">
-                                <!-- Buy Price -->
-                                <div :class="jkPriceFlashBuy ? 'bg-green-900/40 border-green-500 shadow-[0_0_30px_rgba(74,222,128,0.3)] scale-[1.02]' : 'bg-gray-800/50 border-gray-700/50 shadow-black/20'"
-                                    class="border rounded-2xl p-6 text-center transform transition-all duration-300 hover:scale-[1.02] shadow-lg flex flex-col justify-center">
-                                    <div>
-                                        <div class="text-gray-400 font-medium mb-3">ราคารับซื้อ (Buy)</div>
-                                        <div class="text-5xl font-black text-green-400 tracking-tight"
-                                            style="text-shadow: 0 0 20px rgba(74, 222, 128, 0.2)">
-                                            {{ Number(jkRealtimeGoldBuy).toLocaleString('th-TH') }}
+                            <!-- Loading Schedule State -->
+                            <div v-if="!lockScheduleLoaded" class="my-10 text-center text-gray-400 text-sm">
+                                <i class="fa-solid fa-circle-notch fa-spin mr-2 text-gold-400"></i>กำลังตรวจสอบเวลาเปิด-ปิดการล็อคราคา...
+                            </div>
+
+                            <!-- OPEN: Show Realtime Prices & Action Buttons -->
+                            <template v-else-if="isMerchantLockOpen">
+                                <p class="text-gray-400 mb-8"><i class="fa-regular fa-clock mr-2"></i>อัปเดตล่าสุด: {{
+                                    jkRealtimeGoldTime || '-' }}</p>
+
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-8 w-full">
+                                    <!-- Buy Price -->
+                                    <div :class="jkPriceFlashBuy ? 'bg-green-900/40 border-green-500 shadow-[0_0_30px_rgba(74,222,128,0.3)] scale-[1.02]' : 'bg-gray-800/50 border-gray-700/50 shadow-black/20'"
+                                        class="border rounded-2xl p-6 text-center transform transition-all duration-300 hover:scale-[1.02] shadow-lg flex flex-col justify-center">
+                                        <div>
+                                            <div class="text-gray-400 font-medium mb-3">ราคารับซื้อ (Buy)</div>
+                                            <div class="text-5xl font-black text-green-400 tracking-tight"
+                                                style="text-shadow: 0 0 20px rgba(74, 222, 128, 0.2)">
+                                                {{ Number(jkRealtimeGoldBuy).toLocaleString('th-TH') }}
+                                            </div>
+                                            <div class="text-sm text-gray-500 mt-2">บาท/บาททอง</div>
                                         </div>
-                                        <div class="text-sm text-gray-500 mt-2">บาท/บาททอง</div>
+                                    </div>
+
+                                    <!-- Sell Price -->
+                                    <div :class="jkPriceFlashSell ? 'bg-red-900/40 border-red-500 shadow-[0_0_30px_rgba(248,113,113,0.3)] scale-[1.02]' : 'bg-gray-800/50 border-gray-700/50 shadow-black/20'"
+                                        class="border rounded-2xl p-6 text-center transform transition-all duration-300 hover:scale-[1.02] shadow-lg flex flex-col justify-center">
+                                        <div>
+                                            <div class="text-gray-400 font-medium mb-3">ราคาขายออก (Sell)</div>
+                                            <div class="text-5xl font-black text-red-400 tracking-tight"
+                                                style="text-shadow: 0 0 20px rgba(248, 113, 113, 0.2)">
+                                                {{ Number(jkRealtimeGoldSell).toLocaleString('th-TH') }}
+                                            </div>
+                                            <div class="text-sm text-gray-500 mt-2">บาท/บาททอง</div>
+                                        </div>
                                     </div>
                                 </div>
 
-                                <!-- Sell Price -->
-                                <div :class="jkPriceFlashSell ? 'bg-red-900/40 border-red-500 shadow-[0_0_30px_rgba(248,113,113,0.3)] scale-[1.02]' : 'bg-gray-800/50 border-gray-700/50 shadow-black/20'"
-                                    class="border rounded-2xl p-6 text-center transform transition-all duration-300 hover:scale-[1.02] shadow-lg flex flex-col justify-center">
-                                    <div>
-                                        <div class="text-gray-400 font-medium mb-3">ราคาขายออก (Sell)</div>
-                                        <div class="text-5xl font-black text-red-400 tracking-tight"
-                                            style="text-shadow: 0 0 20px rgba(248, 113, 113, 0.2)">
-                                            {{ Number(jkRealtimeGoldSell).toLocaleString('th-TH') }}
-                                        </div>
-                                        <div class="text-sm text-gray-500 mt-2">บาท/บาททอง</div>
+                                <!-- Open Status Pill -->
+                                <div class="mt-6 w-full max-w-4xl mx-auto">
+                                    <div
+                                        class="px-4 py-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm flex flex-wrap items-center justify-center gap-2">
+                                        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                                        <span class="font-bold">เปิดให้ล็อคราคาอยู่</span>
+                                        <span class="text-emerald-200/80">• ช่วงเวลา: {{ merchantLockScheduleSummary }}</span>
                                     </div>
                                 </div>
-                            </div>
 
-                            <!-- Action Buttons Grid -->
-                            <div class="mt-8 max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <button @click="openLockModal('buy')"
-                                    class="w-full py-4 bg-gradient-to-r from-green-600 to-green-500 hover:from-green-500 hover:to-green-400 text-white font-bold rounded-2xl transition-all shadow-[0_0_20px_rgba(22,163,74,0.3)] hover:shadow-[0_0_30px_rgba(22,163,74,0.5)] active:scale-[0.98] text-lg flex items-center justify-center">
-                                    <i class="fa-solid fa-lock mr-3"></i> สร้างรายการล็อคราคารับซื้อ
-                                </button>
+                                <!-- Action Buttons Grid -->
+                                <div class="mt-6 w-full max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <button @click="openLockModal('buy')"
+                                        class="w-full py-4 bg-gradient-to-r from-green-600 to-green-500 hover:from-green-500 hover:to-green-400 text-white font-bold rounded-2xl transition-all shadow-[0_0_20px_rgba(22,163,74,0.3)] hover:shadow-[0_0_30px_rgba(22,163,74,0.5)] active:scale-[0.98] text-lg flex items-center justify-center">
+                                        <i class="fa-solid fa-lock mr-3"></i> สร้างรายการล็อคราคารับซื้อ
+                                    </button>
 
-                                <button @click="openTargetModal()"
-                                    class="w-full py-4 bg-gradient-to-r from-yellow-600 to-yellow-500 hover:from-yellow-500 hover:to-yellow-400 text-white font-bold rounded-2xl transition-all shadow-[0_0_20px_rgba(234,179,8,0.3)] hover:shadow-[0_0_30px_rgba(234,179,8,0.5)] active:scale-[0.98] text-lg flex items-center justify-center">
-                                    <i class="fa-solid fa-bullseye mr-3"></i> ตั้งเป้าออโต้ล็อค (ราคารับซื้อ)
-                                </button>
-                            </div>
+                                    <button @click="openTargetModal()"
+                                        class="w-full py-4 bg-gradient-to-r from-yellow-600 to-yellow-500 hover:from-yellow-500 hover:to-yellow-400 text-white font-bold rounded-2xl transition-all shadow-[0_0_20px_rgba(234,179,8,0.3)] hover:shadow-[0_0_30px_rgba(234,179,8,0.5)] active:scale-[0.98] text-lg flex items-center justify-center">
+                                        <i class="fa-solid fa-bullseye mr-3"></i> ตั้งเป้าออโต้ล็อค (ราคารับซื้อ)
+                                    </button>
+                                </div>
 
-                            <div class="mt-6 text-center text-gray-500 text-sm">
-                                <i class="fa-solid fa-bolt text-yellow-500 mr-1"></i> ดึงข้อมูลอัตโนมัติทุก 3 วินาที
+                                <div class="mt-6 text-center text-gray-500 text-sm">
+                                    <i class="fa-solid fa-bolt text-yellow-500 mr-1"></i> ดึงข้อมูลอัตโนมัติทุก 3 วินาที
+                                </div>
+                            </template>
+
+                            <!-- CLOSED: Hide Realtime Prices & Show Closed Notice -->
+                            <div v-else class="mt-6 w-full max-w-2xl mx-auto">
+                                <div
+                                    class="p-8 rounded-2xl bg-red-500/10 border-2 border-red-500/40 text-center space-y-3 shadow-[0_0_25px_rgba(239,68,68,0.12)]">
+                                    <div
+                                        class="inline-flex items-center justify-center w-16 h-16 rounded-full bg-red-500/20 border border-red-500/40 text-red-400 mb-1">
+                                        <i :class="!merchantLockSchedule.enabled ? 'fa-solid fa-ban' : 'fa-solid fa-clock'"
+                                            class="text-3xl"></i>
+                                    </div>
+                                    <div v-if="!merchantLockSchedule.enabled" class="space-y-1.5">
+                                        <h3 class="text-xl font-bold text-red-400">ปิดไม่ให้ล็อคราคาชั่วคราว</h3>
+                                        <p class="text-sm text-gray-300">
+                                            ขณะนี้ทางร้านปิดระบบล็อคราคาและงดแสดงราคาเรียลไทม์ กรุณาติดต่อเจ้าหน้าที่
+                                        </p>
+                                    </div>
+                                    <div v-else class="space-y-1.5">
+                                        <h3 class="text-xl font-bold text-red-400">ปิดรับล็อคราคา (นอกเวลาทำการ)</h3>
+                                        <p class="text-sm text-gray-300">
+                                            ระบบงดแสดงราคาเรียลไทม์นอกเวลาทำการ
+                                        </p>
+                                        <div
+                                            class="inline-block mt-2 px-4 py-2 rounded-xl bg-dark-base/80 border border-gold-500/30 text-sm text-gray-200">
+                                            ช่วงเวลาที่เปิดให้บริการ: <strong class="text-gold-400">{{ merchantLockScheduleSummary }}</strong>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
 
                             <!-- Active Targets -->
@@ -4733,9 +4824,27 @@
                 <div v-if="currentTab === 'price_locks' && (isAdmin || isEmployee)" key="price_locks"
                     class="max-w-6xl mx-auto space-y-6">
                     <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
-                        <div class="flex items-center gap-4">
+                        <div class="flex flex-wrap items-center gap-3">
                             <h2 class="text-2xl font-bold text-white"><i
                                     class="fa-solid fa-lock text-gold-400 mr-2"></i>ประวัติการล็อคราคาจากพ่อค้า</h2>
+                            <button type="button"
+                                @click="isAdmin && (currentTab = 'settings')"
+                                :class="[
+                                    !merchantLockSchedule.enabled
+                                        ? 'bg-red-500/15 text-red-300 border-red-500/40'
+                                        : (isMerchantLockOpen
+                                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                            : 'bg-amber-500/15 text-amber-300 border-amber-500/40'),
+                                    isAdmin ? 'hover:opacity-85 cursor-pointer' : 'cursor-default'
+                                ]"
+                                class="px-3 py-1 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition"
+                                :title="isAdmin ? 'คลิกเพื่อตั้งค่าเวลาเปิด-ปิดการล็อคราคา' : 'ช่วงเวลาเปิด-ปิดการล็อคราคา'">
+                                <i :class="!merchantLockSchedule.enabled ? 'fa-solid fa-ban' : 'fa-regular fa-clock'"></i>
+                                <span v-if="!merchantLockSchedule.enabled">ปิดไม่ให้ล็อคราคา</span>
+                                <span v-else-if="isMerchantLockOpen">เปิดให้ล็อค ({{ merchantLockSchedule.startTime }} - {{ merchantLockSchedule.endTime }})</span>
+                                <span v-else>นอกเวลาล็อค ({{ merchantLockSchedule.startTime }} - {{ merchantLockSchedule.endTime }})</span>
+                                <i v-if="isAdmin" class="fa-solid fa-gear text-[10px] opacity-70 ml-0.5"></i>
+                            </button>
                         </div>
                         <div class="flex space-x-4">
                             <button @click="createBillFromLocks"
@@ -5526,6 +5635,122 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- Merchant Lock Operating Hours Settings -->
+                    <div v-if="isAdmin" class="glass p-8 rounded-2xl border border-gray-800 mt-6">
+                        <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 border-b border-gray-800 pb-4 mb-6">
+                            <div>
+                                <h3 class="font-bold text-xl text-white flex flex-wrap items-center gap-2">
+                                    <span><i class="fa-solid fa-clock text-gold-400 mr-2"></i>ตั้งค่าเวลาเปิด-ปิดการล็อคราคาพ่อค้า</span>
+                                    <span v-if="!merchantLockSchedule.enabled"
+                                        class="text-xs px-2.5 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/40 font-semibold flex items-center gap-1.5">
+                                        <span class="w-2 h-2 rounded-full bg-red-400"></span>ไม่ให้ล็อคราคา
+                                    </span>
+                                    <span v-else-if="isMerchantLockOpen"
+                                        class="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-semibold flex items-center gap-1.5">
+                                        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>ขณะนี้: เปิดให้ล็อคราคา
+                                    </span>
+                                    <span v-else
+                                        class="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold flex items-center gap-1.5">
+                                        <span class="w-2 h-2 rounded-full bg-amber-400"></span>ขณะนี้: นอกเวลาทำการ
+                                    </span>
+                                </h3>
+                                <p class="text-xs text-gray-400 mt-1">กำหนดสถานะให้ล็อค/ไม่ให้ล็อค พร้อมวันและช่วงเวลาที่อนุญาตให้พ่อค้าล็อคราคาทอง (อ้างอิงเวลาประเทศไทย)</p>
+                            </div>
+                            <button @click="saveMerchantLockSchedule" :disabled="saving"
+                                class="px-6 py-2 bg-gold-600 hover:bg-gold-500 text-black font-bold rounded-lg transition shadow-md hover-glow shrink-0">
+                                บันทึก
+                            </button>
+                        </div>
+
+                        <div class="bg-gray-900/50 p-6 rounded-xl border border-gray-700 space-y-6">
+                            <!-- Allow / Disallow Lock Switch -->
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-gray-800">
+                                <div>
+                                    <div class="text-sm font-bold text-white">สถานะการอนุญาตให้พ่อค้าล็อคราคา</div>
+                                    <p v-if="merchantLockSchedule.enabled" class="text-xs text-emerald-400/90 mt-0.5">
+                                        <i class="fa-solid fa-lock-open mr-1"></i><strong>ให้ล็อคราคา</strong> — เปิดให้พ่อค้าล็อคราคาได้ตามวันและเวลาที่ตั้งไว้ด้านล่าง
+                                    </p>
+                                    <p v-else class="text-xs text-red-400/90 mt-0.5">
+                                        <i class="fa-solid fa-ban mr-1"></i><strong>ไม่ให้ล็อคราคา</strong> — ปิดการล็อคราคาและการตั้งเป้าราคาทั้งหมดทันที
+                                    </p>
+                                </div>
+                                <div class="flex items-center gap-3 shrink-0">
+                                    <span :class="!merchantLockSchedule.enabled ? 'text-red-400 font-bold' : 'text-gray-500'"
+                                        class="text-xs transition-colors">ไม่ให้ล็อค</span>
+                                    <label class="relative inline-flex items-center cursor-pointer">
+                                        <input type="checkbox" v-model="merchantLockSchedule.enabled" class="sr-only peer">
+                                        <div class="w-12 h-6 bg-red-900/70 border border-red-500/40 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500 peer-checked:border-emerald-400"></div>
+                                    </label>
+                                    <span :class="merchantLockSchedule.enabled ? 'text-emerald-400 font-bold' : 'text-gray-500'"
+                                        class="text-xs transition-colors">ให้ล็อค</span>
+                                </div>
+                            </div>
+
+                            <!-- Time & Days Controls -->
+                            <div :class="!merchantLockSchedule.enabled ? 'opacity-45 pointer-events-none' : ''" class="space-y-6 transition-opacity">
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                    <div class="bg-dark-base p-4 rounded-xl border border-gray-800">
+                                        <label class="block text-xs font-semibold text-gray-400 mb-2">
+                                            <i class="fa-solid fa-door-open text-emerald-400 mr-1.5"></i>เวลาเปิดให้ล็อคราคา
+                                        </label>
+                                        <input type="time" v-model="merchantLockSchedule.startTime"
+                                            class="w-full px-4 py-2.5 bg-gray-900 border border-gray-700 text-white rounded-xl focus:border-gold-500 outline-none text-lg font-bold">
+                                    </div>
+                                    <div class="bg-dark-base p-4 rounded-xl border border-gray-800">
+                                        <div class="flex items-center justify-between mb-2">
+                                            <label class="block text-xs font-semibold text-gray-400">
+                                                <i class="fa-solid fa-door-closed text-red-400 mr-1.5"></i>เวลาปิดการล็อคราคา
+                                            </label>
+                                            <span v-if="isLockScheduleOvernight"
+                                                class="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold">
+                                                ข้ามเที่ยงคืน (วันถัดไป)
+                                            </span>
+                                        </div>
+                                        <input type="time" v-model="merchantLockSchedule.endTime"
+                                            class="w-full px-4 py-2.5 bg-gray-900 border border-gray-700 text-white rounded-xl focus:border-gold-500 outline-none text-lg font-bold">
+                                    </div>
+                                </div>
+
+                                <!-- Day of Week Selector -->
+                                <div class="bg-dark-base p-4 rounded-xl border border-gray-800">
+                                    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                        <label class="text-xs font-semibold text-gray-400">
+                                            <i class="fa-regular fa-calendar-days text-gold-400 mr-1.5"></i>วันที่เปิดให้บริการล็อคราคา
+                                        </label>
+                                        <div class="flex items-center gap-1.5">
+                                            <button type="button" @click="setLockScheduleDayPreset('all')"
+                                                class="px-2.5 py-1 text-[11px] rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700 transition">ทุกวัน</button>
+                                            <button type="button" @click="setLockScheduleDayPreset('mon_sat')"
+                                                class="px-2.5 py-1 text-[11px] rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700 transition">จ.-ส.</button>
+                                            <button type="button" @click="setLockScheduleDayPreset('weekdays')"
+                                                class="px-2.5 py-1 text-[11px] rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700 transition">จ.-ศ.</button>
+                                        </div>
+                                    </div>
+                                    <div class="grid grid-cols-7 gap-2">
+                                        <button type="button" v-for="d in LOCK_SCHEDULE_DAYS" :key="d.value"
+                                            @click="toggleLockScheduleDay(d.value)"
+                                            :class="merchantLockSchedule.days.includes(d.value)
+                                                ? 'bg-gold-500 text-black border-gold-400 font-bold shadow-[0_0_12px_rgba(250,204,21,0.25)]'
+                                                : 'bg-gray-900 text-gray-500 border-gray-700 hover:border-gray-500'"
+                                            class="py-2.5 rounded-xl border text-xs sm:text-sm transition-all text-center cursor-pointer">
+                                            {{ d.short }}
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Live Summary Preview -->
+                            <div class="p-3.5 rounded-xl bg-gold-500/10 border border-gold-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span class="text-gray-300">
+                                    <i class="fa-solid fa-circle-info text-gold-400 mr-1.5"></i>สรุปช่วงเวลาที่ตั้งไว้:
+                                    <strong class="text-gold-300 ml-1">{{ merchantLockScheduleSummary }}</strong>
+                                </span>
+                                <span class="text-gray-500">มีผลกับทั้งการล็อคราคาเองและออโต้ล็อค</span>
+                            </div>
+                        </div>
+                    </div>
+
                     <div v-if="isAdmin" class="glass p-8 rounded-2xl border border-gray-800 mt-6">
                         <div class="flex justify-between items-center border-b border-gray-800 pb-4 mb-6">
                             <h3 class="font-bold text-xl text-white"><i

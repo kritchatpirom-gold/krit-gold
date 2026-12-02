@@ -26,23 +26,7 @@ export default {
 
   // 3. โค้ดหลักในการเช็คราคาและล็อค
   async processAutoLock(env) {
-    // 3.1 ดึงราคาปัจจุบันจาก API ผ่าน Service Binding (สายตรง ไม่โดน Error 1042)
-    if (!env.GOLD_REALTIME) {
-        throw new Error('ยังไม่ได้ตั้งค่า Service Binding ที่ชื่อ GOLD_REALTIME ในเมนู Settings');
-    }
-
-    // ใช้สายตรงดึงข้อมูล
-    const goldRes = await env.GOLD_REALTIME.fetch('https://dummy');
-    const goldData = await goldRes.json();
-    
-    // โครงสร้างของ gold-realtime ตัวใหม่
-    const currentBuyPrice = parseFloat(goldData.data.bar_buy);
-
-    if (!currentBuyPrice) {
-        throw new Error('Could not parse bar_buy price');
-    }
-
-    // 3.2 ดึงข้อมูลตัวแปร Environment Variables ของ Supabase 
+    // 3.1 ดึงข้อมูลตัวแปร Environment Variables ของ Supabase 
     const supabaseUrl = env.SUPABASE_URL;
     const supabaseKey = env.SUPABASE_SERVICE_ROLE_KEY;
 
@@ -50,7 +34,84 @@ export default {
         throw new Error('Supabase credentials not configured in Cloudflare Environment Variables');
     }
 
-    // 3.3 ดึงรายการตั้งเป้าหมายที่ยัง Active อยู่จาก Supabase
+    // 3.2 ตรวจสอบช่วงเวลาเปิด-ปิดการล็อคราคาพ่อค้าก่อนดึงราคา (อ้างอิงเวลาประเทศไทย UTC+7)
+    try {
+        const scheduleRes = await fetch(`${supabaseUrl}/rest/v1/global_settings?key=eq.merchant_lock_schedule&select=value,value_text`, {
+            headers: {
+                'apikey': supabaseKey,
+                'Authorization': `Bearer ${supabaseKey}`,
+                'Content-Type': 'application/json'
+            }
+        });
+        const scheduleRows = await scheduleRes.json();
+        if (Array.isArray(scheduleRows) && scheduleRows.length > 0) {
+            const row = scheduleRows[0];
+            const parsed = row.value_text ? JSON.parse(row.value_text) : {};
+            const enabled = parsed.enabled !== undefined ? Boolean(parsed.enabled) : Number(row.value) === 1;
+            if (!enabled) {
+                return {
+                    status: 'skipped',
+                    reason: 'Merchant price lock is disabled by admin',
+                    schedule: parsed
+                };
+            }
+            const days = Array.isArray(parsed.days) ? parsed.days.map(Number) : [0, 1, 2, 3, 4, 5, 6];
+            const parseTime = (str, fallback) => {
+                if (!str || typeof str !== 'string') return fallback;
+                const [h, m] = str.split(':').map(Number);
+                if (isNaN(h) || isNaN(m)) return fallback;
+                return h * 60 + m;
+            };
+            const startMin = parseTime(parsed.startTime, 9 * 60);
+            const endMin = parseTime(parsed.endTime, 17 * 60);
+            const thDate = new Date(Date.now() + 7 * 60 * 60 * 1000);
+            const currentDay = thDate.getUTCDay();
+            const currentMin = thDate.getUTCHours() * 60 + thDate.getUTCMinutes();
+
+            let isOpen = false;
+            if (days.length > 0) {
+                if (startMin === endMin) {
+                    isOpen = days.includes(currentDay);
+                } else if (startMin < endMin) {
+                    isOpen = days.includes(currentDay) && currentMin >= startMin && currentMin < endMin;
+                } else {
+                    // Overnight schedule (e.g. 09:00 - 02:00)
+                    if (currentMin >= startMin) isOpen = days.includes(currentDay);
+                    else if (currentMin < endMin) isOpen = days.includes((currentDay + 6) % 7);
+                }
+            }
+
+            if (!isOpen) {
+                const hh = String(thDate.getUTCHours()).padStart(2, '0');
+                const mm = String(thDate.getUTCMinutes()).padStart(2, '0');
+                return {
+                    status: 'skipped',
+                    reason: 'Outside merchant lock operating hours',
+                    thailand_time: `${hh}:${mm}`,
+                    schedule: parsed
+                };
+            }
+        }
+    } catch (schedErr) {
+        console.error('Error checking merchant_lock_schedule:', schedErr);
+    }
+
+    // 3.3 ดึงราคาปัจจุบันจาก API ผ่าน Service Binding (ดึงเฉพาะตอนเปิดให้ล็อคราคาเท่านั้น)
+    if (!env.GOLD_REALTIME) {
+        throw new Error('ยังไม่ได้ตั้งค่า Service Binding ที่ชื่อ GOLD_REALTIME ในเมนู Settings');
+    }
+
+    const goldRes = await env.GOLD_REALTIME.fetch('https://dummy');
+    const goldData = await goldRes.json();
+
+    // โครงสร้างของ gold-realtime ตัวใหม่
+    const currentBuyPrice = parseFloat(goldData.data.bar_buy);
+
+    if (!currentBuyPrice) {
+        throw new Error('Could not parse bar_buy price');
+    }
+
+    // 3.4 ดึงรายการตั้งเป้าหมายที่ยัง Active อยู่จาก Supabase
     const targetsRes = await fetch(`${supabaseUrl}/rest/v1/gold_targets?status=eq.active`, {
         headers: {
             'apikey': supabaseKey,
